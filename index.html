@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Travesía al Desierto</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: system-ui, sans-serif; overflow-x: hidden; background: #1a1a2e; }
+  canvas {
+    position: fixed;
+    top: 0; left: 0;
+    width: 100vw; height: 100vh;
+    display: block;
+  }
+  .scroll-container {
+    position: relative;
+    z-index: 1;
+    pointer-events: none;
+  }
+  .spacer {
+    height: 500vh;
+    pointer-events: none;
+  }
+  .progress-bar {
+    position: fixed;
+    bottom: 30px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 2;
+    width: 300px;
+    max-width: 80vw;
+    height: 4px;
+    background: rgba(255,255,255,0.15);
+    border-radius: 2px;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .progress-fill {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, #f6d365, #fda085);
+    border-radius: 2px;
+    transition: width 0.1s;
+  }
+  .info {
+    position: fixed;
+    top: 30px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 2;
+    color: white;
+    font-size: 14px;
+    opacity: 0.6;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    pointer-events: none;
+    text-shadow: 0 2px 10px rgba(0,0,0,0.5);
+  }
+</style>
+</head>
+<body>
+
+<canvas id="canvas"></canvas>
+
+<div class="scroll-container">
+  <div class="spacer"></div>
+</div>
+
+<div class="info">Desplázate para iniciar tu travesía</div>
+<div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+
+<script>
+  const canvas = document.getElementById('canvas');
+  const ctx = canvas.getContext('2d');
+  const progressFill = document.getElementById('progressFill');
+
+  let W, H;
+  let progress = 0;
+
+  function resize() {
+    W = canvas.width = window.innerWidth;
+    H = canvas.height = window.innerHeight;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // === SCENE PARAMS ===
+  const SUN = { x: 0, y: 0 };
+  const MOON = { x: 0, y: 0 };
+  const STARS = [];
+
+  for (let i = 0; i < 200; i++) {
+    STARS.push({
+      x: Math.random(),
+      y: Math.random(),
+      r: Math.random() * 2 + 0.5,
+      twinkle: Math.random() * Math.PI * 2,
+      speed: Math.random() * 0.02 + 0.01
+    });
+  }
+
+  // Dune layers [yBase, height, colorOffset, speed]
+  const DUNES = [
+    { y: 0.70, h: 80, color: '#e9b56c', speed: 0.15 },
+    { y: 0.75, h: 100, color: '#d4a05a', speed: 0.25 },
+    { y: 0.80, h: 120, color: '#c08b4a', speed: 0.4 },
+    { y: 0.85, h: 140, color: '#a8763a', speed: 0.55 },
+    { y: 0.90, h: 160, color: '#8e622c', speed: 0.7 },
+  ];
+
+  // === CACTI ===
+  const CACTI = [];
+  for (let i = 0; i < 30; i++) {
+    CACTI.push({
+      x: Math.random(),
+      size: Math.random() * 30 + 20,
+      side: Math.random() > 0.5 ? 'left' : 'right',
+      arms: Math.floor(Math.random() * 3) + 1,
+      armSize: Math.random() * 15 + 8
+    });
+  }
+
+  // === PATH ===
+  const PATH_POINTS = [];
+  const PATH_SEGMENTS = 100;
+  for (let i = 0; i <= PATH_SEGMENTS; i++) {
+    const t = i / PATH_SEGMENTS;
+    const x = 0.1 + t * 0.8 + Math.sin(t * Math.PI * 3) * 0.1;
+    const y = 1.0 - t * 0.35 + Math.sin(t * Math.PI * 2 + 1) * 0.03;
+    PATH_POINTS.push({ x, y });
+  }
+
+  // === COLOR PALLETTE ===
+  function getColors(t) {
+    // t: 0 = day, 1 = night
+    const sky = lerpColor('#4fc3f7', '#0a0a2e', t);
+    const skyTop = lerpColor('#0288d1', '#000011', t);
+    const sunColor = t < 0.7 ? '#fff5b0' : '#ff6b35';
+    const sunGlow = t < 0.6 ? 'rgba(255,245,176,0.4)' : 'rgba(255,107,53,0.2)';
+    const groundNear = lerpColor('#f5d79e', '#2a1f3d', t);
+    const groundFar = lerpColor('#e8c47a', '#1a1230', t);
+    const pathColor = lerpColor('#c4a265', '#5a4060', t);
+    const fogColor = t < 0.5
+      ? `rgba(255,255,230,${t * 0.3})`
+      : `rgba(10,10,46,${(t - 0.5) * 0.6})`;
+    return { sky, skyTop, sunColor, sunGlow, groundNear, groundFar, pathColor, fogColor };
+  }
+
+  function lerpColor(a, b, t) {
+    t = Math.max(0, Math.min(1, t));
+    const ar = parseInt(a.slice(1,3), 16);
+    const ag = parseInt(a.slice(3,5), 16);
+    const ab = parseInt(a.slice(5,7), 16);
+    const br = parseInt(b.slice(1,3), 16);
+    const bg = parseInt(b.slice(3,5), 16);
+    const bb = parseInt(b.slice(5,7), 16);
+    const r = Math.round(ar + (br - ar) * t);
+    const g = Math.round(ag + (bg - ag) * t);
+    const b_ = Math.round(ab + (bb - ab) * t);
+    return `rgb(${r},${g},${b_})`;
+  }
+
+  // === MOUNTAINS ===
+  function drawMountains(color, offsetY, amp, freq, fillColor) {
+    ctx.fillStyle = fillColor || color;
+    ctx.beginPath();
+    ctx.moveTo(0, H);
+    for (let x = 0; x <= W; x += 4) {
+      const n = Math.sin(x * 0.003 * freq + 2.3) * amp
+             + Math.sin(x * 0.007 * freq + 0.7) * amp * 0.5
+             + Math.sin(x * 0.001 * freq + 4.1) * amp * 0.8;
+      ctx.lineTo(x, H * 0.55 + offsetY + n);
+    }
+    ctx.lineTo(W, H);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // === DUNE ===
+  function drawDune(yBase, height, color, offset, alpha) {
+    ctx.globalAlpha = alpha || 1;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(0, H);
+    for (let x = 0; x <= W; x += 3) {
+      const progress = x / W;
+      const n = Math.sin(progress * Math.PI * 4 + offset) * height * 0.4
+             + Math.sin(progress * Math.PI * 8 + offset * 1.5) * height * 0.2;
+      ctx.lineTo(x, H * yBase + n);
+    }
+    ctx.lineTo(W, H);
+    ctx.closePath();
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+
+  // === CACTUS ===
+  function drawCactus(x, y, size, armCount, armLen, color) {
+    ctx.fillStyle = color;
+    // Trunk
+    const w = size * 0.2;
+    ctx.fillRect(x - w/2, y - size, w, size);
+    // Arms
+    for (let i = 0; i < armCount; i++) {
+      const side = i % 2 === 0 ? 1 : -1;
+      const armY = y - size * 0.3 - i * size * 0.15;
+      const armW = w * 0.7;
+      const armH = armLen * (0.6 + i * 0.15);
+      ctx.fillRect(x + (side > 0 ? w/2 : -w/2 - armH), armY - armW/2, armH, armW);
+    }
+  }
+
+  // === PATH ===
+  function drawPath(progress, color) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 6;
+    ctx.setLineDash([8, 12]);
+    ctx.lineDashOffset = -progress * 500;
+    ctx.beginPath();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    const viewStart = Math.max(0, progress - 0.3);
+    const viewEnd = Math.min(1, progress + 0.2);
+    let first = true;
+
+    for (let i = 0; i < PATH_POINTS.length; i++) {
+      const t = i / PATH_POINTS.length;
+      if (t < viewStart || t > viewEnd) continue;
+      const px = PATH_POINTS[i].x * W * 0.85 + W * 0.08;
+      const py = PATH_POINTS[i].y * H * 0.75 + H * 0.05;
+      if (first) { ctx.moveTo(px, py); first = false; }
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Draw marker at current position
+    const idx = Math.min(Math.floor(progress * PATH_POINTS.length), PATH_POINTS.length - 1);
+    const p = PATH_POINTS[idx];
+    const cx = p.x * W * 0.85 + W * 0.08;
+    const cy = p.y * H * 0.75 + H * 0.05;
+
+    // Glow
+    const grd = ctx.createRadialGradient(cx, cy, 0, cx, cy, 15);
+    grd.addColorStop(0, 'rgba(255,255,255,0.7)');
+    grd.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = grd;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 15, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // === STARS ===
+  function drawStars(t) {
+    if (t < 0.3) return;
+    const alpha = Math.min(1, (t - 0.3) / 0.3);
+    STARS.forEach(s => {
+      const twinkle = Math.sin(s.twinkle + Date.now() * s.speed) * 0.4 + 0.6;
+      ctx.fillStyle = `rgba(255,255,255,${alpha * twinkle * 0.8})`;
+      ctx.beginPath();
+      ctx.arc(s.x * W, s.y * H * 0.6, s.r, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
+
+  // === SUN / MOON ===
+  function drawSunMoon(t) {
+    const sunX = W * 0.75;
+    const sunY = H * (0.2 + (1 - t) * 0.6);
+    const moonX = W * 0.2;
+    const moonY = H * (0.15 + t * 0.4);
+
+    // Sun
+    if (t < 0.85) {
+      const alpha = 1 - t * 0.7;
+      const r = 40 + t * 20;
+
+      const glow = ctx.createRadialGradient(sunX, sunY, 0, sunX, sunY, r * 4);
+      glow.addColorStop(0, `rgba(255,200,100,${alpha * 0.3})`);
+      glow.addColorStop(1, 'rgba(255,200,100,0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(sunX, sunY, r * 4, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = `rgba(255,245,200,${alpha})`;
+      ctx.beginPath();
+      ctx.arc(sunX, sunY, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Moon
+    if (t > 0.4) {
+      const alpha = Math.min(1, (t - 0.4) / 0.4);
+      const mr = 25;
+
+      const glow = ctx.createRadialGradient(moonX, moonY, 0, moonX, moonY, mr * 3);
+      glow.addColorStop(0, `rgba(200,220,255,${alpha * 0.2})`);
+      glow.addColorStop(1, 'rgba(200,220,255,0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(moonX, moonY, mr * 3, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = `rgba(230,240,255,${alpha})`;
+      ctx.beginPath();
+      ctx.arc(moonX, moonY, mr, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Moon craters
+      ctx.fillStyle = `rgba(200,210,230,${alpha * 0.4})`;
+      ctx.beginPath();
+      ctx.arc(moonX - 6, moonY - 5, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(moonX + 8, moonY + 3, 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(moonX - 3, moonY + 8, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    return { sunX, sunY, moonX, moonY };
+  }
+
+  // === SHOOTING STAR ===
+  let shootingStar = { active: false, x: 0, y: 0, vx: 0, vy: 0, life: 0 };
+
+  function drawShootingStar(t) {
+    if (t < 0.5) return;
+    if (!shootingStar.active && Math.random() < 0.005) {
+      shootingStar.active = true;
+      shootingStar.x = Math.random() * W;
+      shootingStar.y = Math.random() * H * 0.3;
+      const angle = Math.PI * 0.25 + Math.random() * 0.3;
+      const speed = 8 + Math.random() * 6;
+      shootingStar.vx = Math.cos(angle) * speed;
+      shootingStar.vy = Math.sin(angle) * speed;
+      shootingStar.life = 1;
+    }
+    if (shootingStar.active) {
+      shootingStar.x += shootingStar.vx;
+      shootingStar.y += shootingStar.vy;
+      shootingStar.life -= 0.02;
+
+      ctx.strokeStyle = `rgba(255,255,255,${shootingStar.life * 0.8})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(shootingStar.x, shootingStar.y);
+      ctx.lineTo(shootingStar.x - shootingStar.vx * 3, shootingStar.y - shootingStar.vy * 3);
+      ctx.stroke();
+
+      if (shootingStar.life <= 0) shootingStar.active = false;
+    }
+  }
+
+  // === SCROLL ===
+  window.addEventListener('scroll', () => {
+    const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
+    progress = maxScroll > 0 ? Math.min(1, window.scrollY / maxScroll) : 0;
+    progressFill.style.width = (progress * 100) + '%';
+  });
+
+  // === RENDER ===
+  function render() {
+    const t = progress;
+    const colors = getColors(t);
+
+    // Sky gradient
+    const skyGrad = ctx.createLinearGradient(0, 0, 0, H);
+    skyGrad.addColorStop(0, colors.skyTop);
+    skyGrad.addColorStop(0.5, colors.sky);
+    skyGrad.addColorStop(0.8, lerpColor(colors.sky, '#f5a06a', t < 0.5 ? 0 : Math.min(1, (t - 0.5) * 4)));
+    skyGrad.addColorStop(1, t < 0.5 ? '#f5a06a' : '#1a1230');
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(0, 0, W, H);
+
+    // Stars
+    drawStars(t);
+
+    // Sun / Moon
+    drawSunMoon(t);
+
+    // Shooting stars
+    drawShootingStar(t);
+
+    // Mountains (far)
+    drawMountains(colors.groundFar, -30, 50, 1.2, null);
+    drawMountains(colors.groundFar, -10, 35, 1.8, null);
+
+    // Fog
+    ctx.fillStyle = colors.fogColor;
+    ctx.fillRect(0, 0, W, H);
+
+    // Dunes
+    DUNES.forEach((dune, i) => {
+      const offset = (i + 1) * 2 + t * dune.speed * 10;
+      drawDune(dune.y, dune.h, dune.color, offset);
+    });
+
+    // Ground
+    const groundGrad = ctx.createLinearGradient(0, H * 0.8, 0, H);
+    groundGrad.addColorStop(0, colors.groundNear);
+    groundGrad.addColorStop(1, colors.groundFar);
+    ctx.fillStyle = groundGrad;
+    ctx.fillRect(0, H * 0.85, W, H * 0.15);
+
+    // Cacti
+    CACTI.forEach(c => {
+      const px = c.x * W * 0.85 + W * 0.08;
+      const py = H * 0.88 + Math.sin(c.x * Math.PI * 10) * 10;
+      const nightColor = lerpColor('#4a6b3a', '#1a1a2e', t).replace('rgb', 'rgba').replace(')', ',0.7)');
+      const cactusColor = lerpColor('#5a8a4a', nightColor, t);
+      drawCactus(px, py, c.size * (0.7 + t * 0.3), c.arms, c.armSize, cactusColor);
+    });
+
+    // Path
+    drawPath(t, colors.pathColor);
+
+    // Vignette
+    const vignette = ctx.createRadialGradient(W/2, H/2, H*0.3, W/2, H/2, H*0.9);
+    vignette.addColorStop(0, 'rgba(0,0,0,0)');
+    vignette.addColorStop(1, `rgba(0,0,0,${0.2 + t * 0.3})`);
+    ctx.fillStyle = vignette;
+    ctx.fillRect(0, 0, W, H);
+
+    requestAnimationFrame(render);
+  }
+
+  render();
+</script>
+</body>
+</html>
